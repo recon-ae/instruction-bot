@@ -1,8 +1,16 @@
-from aiogram.types import InlineKeyboardMarkup
+import os
+
+from aiogram.types import InlineKeyboardMarkup, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 
-# ---------- Setup (ochiq holat) ----------
+def webapp_url() -> str:
+    # Render RENDER_EXTERNAL_URL ni o'zi beradi; xohlasangiz BASE_URL bilan almashtirish mumkin
+    base = os.getenv("BASE_URL") or os.getenv("RENDER_EXTERNAL_URL", "")
+    return base.rstrip("/") + "/app"
+
+
+# ---------- Setup (ochiq holat, faqat admin) ----------
 def setup_menu(terminals: list[dict]) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     for t in terminals:
@@ -27,30 +35,8 @@ def confirm_lock() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-# ---------- Foydalanuvchi (qulflangan holat) ----------
-def main_menu(terminals: list[dict]) -> InlineKeyboardMarkup:
+# ---------- Mini App tugmasi ----------
+def open_app_kb() -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
-    for t in terminals:
-        b.button(text=t["name"], callback_data=f"u:t:{t['id']}")
-    b.adjust(1)
-    return b.as_markup()
-
-
-def step_kb(terminal_id: int, step: int) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="✅ Ishladi", callback_data="u:ok")
-    b.button(text="❌ Ishlamadi", callback_data=f"u:bad:{terminal_id}:{step}")
-    b.adjust(2)
-    return b.as_markup()
-
-
-def send_kb(terminal_id: int) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="📥 Tashlayvering", callback_data=f"u:send:{terminal_id}")
-    return b.as_markup()
-
-
-def to_menu_kb() -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="🏠 Asosiy menyu", callback_data="u:menu")
+    b.button(text="📱 Ochish", web_app=WebAppInfo(url=webapp_url()))
     return b.as_markup()
