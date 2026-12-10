@@ -30,16 +30,12 @@ UZCARD_STEPS = [
     "1️⃣ Terminalni o‘chirib, 10 soniyadan keyin qayta yoqing.\n"
     "Wi-Fi router yoqilganini va internet borligini tekshiring.",
 
-    "2️⃣ Terminal menyusiga kiring: <b>Menyu → Sozlamalar → Wi-Fi</b>.\n"
-    "Kerakli tarmoqni tanlang va Wi-Fi parolini to‘g‘ri kiriting.",
-
-    "3️⃣ Sozlamalar uchun parol so‘ralsa, quyidagi kodni kiriting:\n"
-    "<code>1937</code>\n"
-    "Keyin tarmoq ulanishini qayta saqlang.",
-
-    "4️⃣ Ulanish hamon bo‘lmasa, ichki (servis) menyuda ushbu kodni kiriting:\n"
-    "<code>55555</code>\n"
-    "So‘ng terminalni qayta ishga tushiring va ulanishni tekshiring.",
+    "2️⃣ <b>Wi-Fi ni almashtirish:</b>\n\n"
+    "1. Uzcard terminalida <code>1937</code> ni tering.\n"
+    "2. Parol so‘raladi, <code>55555</code> ni kiriting.\n"
+    "3. Holat panelini (tepadan) pastga tushiring.\n"
+    "4. <b>Wi-Fi</b> belgisini bosib turing.\n"
+    "5. Wi-Fi ro‘yxatiga kirib, kerakli tarmoqni tanlang va ulanib, almashtiring.",
 ]
 
 GENERIC_STEPS = [
