@@ -112,8 +112,17 @@ async def add_media(terminal_id: int, file_type: str, file_id: str, file_name: s
 async def get_media(terminal_id: int) -> list[dict]:
     async with _pool.acquire() as c:
         rows = await c.fetch(
-            "SELECT file_type, file_id, file_name FROM media "
+            "SELECT id, file_type, file_id, file_name FROM media "
             "WHERE terminal_id = $1 ORDER BY id",
             terminal_id,
         )
         return [dict(r) for r in rows]
+
+
+async def get_media_item(media_id: int) -> dict | None:
+    async with _pool.acquire() as c:
+        row = await c.fetchrow(
+            "SELECT id, file_type, file_id, file_name FROM media WHERE id = $1",
+            media_id,
+        )
+        return dict(row) if row else None
