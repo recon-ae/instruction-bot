@@ -14,6 +14,8 @@ ADMIN_IDS = {
     int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split(",") if x
 }
 
+MAX_VIDEO_SIZE = 20 * 1024 * 1024  # Telegram Bot API yuklab bera oladigan chegara
+
 
 def is_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
@@ -102,7 +104,8 @@ async def cb_terminal(cb: CallbackQuery, state: FSMContext):
     await cb.message.edit_text(
         f"📂 <b>{terminal['name']}</b>\n"
         f"Hozircha yuklangan: <b>{cnt}</b> ta.\n\n"
-        "Endi <b>.exe / .zip hujjat</b> yoki <b>.mp4 video</b> tashlang. "
+        "Endi <b>.exe / .zip hujjat</b> (botning o‘zi chatga tashlaydi) yoki "
+        "<b>.mp4 video</b> (mini appda ko‘rsatiladi, 20 MB gacha) tashlang. "
         "Ular tashlangan tartibda saqlanadi.\n"
         "Tugagach «⬅️ Orqaga» ni bosing.",
         reply_markup=kb.setup_back(),
@@ -131,6 +134,12 @@ async def msg_document(message: Message, state: FSMContext):
 @router.message(StateFilter(SetupStates.uploading), F.video)
 async def msg_video(message: Message, state: FSMContext):
     v = message.video
+    if v.file_size and v.file_size > MAX_VIDEO_SIZE:
+        await message.answer(
+            "⚠️ Video 20 MB dan katta. Telegram cheklovi tufayli mini appda "
+            "ko‘rsatib bo‘lmaydi. Siqib (kichraytirib) qayta yuboring."
+        )
+        return
     await _save(message, state, "video", v.file_id, v.file_name or f"video_{v.file_unique_id}.mp4")
 
 
@@ -161,7 +170,6 @@ async def cb_confirm(cb: CallbackQuery, state: FSMContext):
     await db.lock()
     await cb.message.edit_text("🔒 Bot muhrlandi. Endi foydalanuvchilar uchun ishlaydi.")
     await cb.message.answer(
-        "Asosiy menyu. Terminalni tanlang:",
-        reply_markup=kb.main_menu(await db.get_terminals()),
+        "Mini appni shu tugma orqali ochasiz:", reply_markup=kb.open_app_kb()
     )
     await cb.answer("Muhrlandi")
