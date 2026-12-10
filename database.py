@@ -1,7 +1,9 @@
 import os
-import aiosqlite
 
-DB_PATH = os.getenv("DB_PATH", "pos_bot.db")
+import asyncpg
+
+DATABASE_URL = os.getenv("DATABASE_URL")
+_pool: asyncpg.Pool | None = None
 
 
 class LockedError(Exception):
@@ -9,20 +11,24 @@ class LockedError(Exception):
 
 
 async def init_db() -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.executescript(
+    global _pool
+    _pool = await asyncpg.create_pool(
+        DATABASE_URL, min_size=1, max_size=3, ssl="require", statement_cache_size=0
+    )
+    async with _pool.acquire() as c:
+        await c.execute(
             """
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS terminals (
-                id   INTEGER PRIMARY KEY AUTOINCREMENT,
+                id   SERIAL PRIMARY KEY,
                 name TEXT NOT NULL UNIQUE,
                 kind TEXT NOT NULL DEFAULT 'generic'
             );
             CREATE TABLE IF NOT EXISTS media (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                id          SERIAL PRIMARY KEY,
                 terminal_id INTEGER NOT NULL,
                 file_type   TEXT NOT NULL,
                 file_id     TEXT NOT NULL,
@@ -30,97 +36,84 @@ async def init_db() -> None:
             );
             """
         )
-        await db.execute(
-            "INSERT OR IGNORE INTO settings (key, value) VALUES ('is_locked', '0')"
+        await c.execute(
+            "INSERT INTO settings (key, value) VALUES ('is_locked', '0') "
+            "ON CONFLICT (key) DO NOTHING"
         )
-        cur = await db.execute("SELECT COUNT(*) FROM terminals")
-        (count,) = await cur.fetchone()
+        count = await c.fetchval("SELECT COUNT(*) FROM terminals")
         if count == 0:
-            await db.executemany(
-                "INSERT INTO terminals (name, kind) VALUES (?, ?)",
+            await c.executemany(
+                "INSERT INTO terminals (name, kind) VALUES ($1, $2)",
                 [("Uzcard", "uzcard"), ("Humo", "generic"), ("Lane 3000", "generic")],
             )
-        await db.commit()
 
 
-async def _locked(db: aiosqlite.Connection) -> bool:
-    cur = await db.execute("SELECT value FROM settings WHERE key = 'is_locked'")
-    row = await cur.fetchone()
-    return bool(row and row[0] == "1")
+async def _locked(c) -> bool:
+    return (await c.fetchval("SELECT value FROM settings WHERE key = 'is_locked'")) == "1"
 
 
 async def is_locked() -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
-        return await _locked(db)
+    async with _pool.acquire() as c:
+        return await _locked(c)
 
 
 async def lock() -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("UPDATE settings SET value = '1' WHERE key = 'is_locked'")
-        await db.commit()
+    async with _pool.acquire() as c:
+        await c.execute("UPDATE settings SET value = '1' WHERE key = 'is_locked'")
 
 
 async def get_terminals() -> list[dict]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
+    async with _pool.acquire() as c:
+        rows = await c.fetch(
             """
-            SELECT t.id, t.name, t.kind, COUNT(m.id) AS cnt
+            SELECT t.id, t.name, t.kind, COUNT(m.id)::int AS cnt
             FROM terminals t LEFT JOIN media m ON m.terminal_id = t.id
             GROUP BY t.id ORDER BY t.id
             """
         )
-        return [dict(r) for r in await cur.fetchall()]
+        return [dict(r) for r in rows]
 
 
 async def get_terminal(terminal_id: int) -> dict | None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
-            "SELECT id, name, kind FROM terminals WHERE id = ?", (terminal_id,)
+    async with _pool.acquire() as c:
+        row = await c.fetchrow(
+            "SELECT id, name, kind FROM terminals WHERE id = $1", terminal_id
         )
-        row = await cur.fetchone()
         return dict(row) if row else None
 
 
 async def add_terminal(name: str) -> bool:
-    """True — qo'shildi, False — bunday nom bor. Muhrlangan bo'lsa LockedError."""
-    async with aiosqlite.connect(DB_PATH) as db:
-        if await _locked(db):
+    async with _pool.acquire() as c:
+        if await _locked(c):
             raise LockedError
         try:
-            await db.execute(
-                "INSERT INTO terminals (name, kind) VALUES (?, 'generic')", (name,)
+            await c.execute(
+                "INSERT INTO terminals (name, kind) VALUES ($1, 'generic')", name
             )
-            await db.commit()
             return True
-        except aiosqlite.IntegrityError:
+        except asyncpg.UniqueViolationError:
             return False
 
 
 async def add_media(terminal_id: int, file_type: str, file_id: str, file_name: str) -> int:
-    """Qo'shilgan fayllar sonini qaytaradi (shu terminal uchun)."""
-    async with aiosqlite.connect(DB_PATH) as db:
-        if await _locked(db):
+    async with _pool.acquire() as c:
+        if await _locked(c):
             raise LockedError
-        await db.execute(
-            "INSERT INTO media (terminal_id, file_type, file_id, file_name) VALUES (?, ?, ?, ?)",
-            (terminal_id, file_type, file_id, file_name),
+        await c.execute(
+            "INSERT INTO media (terminal_id, file_type, file_id, file_name) "
+            "VALUES ($1, $2, $3, $4)",
+            terminal_id, file_type, file_id, file_name,
         )
-        await db.commit()
-        cur = await db.execute(
-            "SELECT COUNT(*) FROM media WHERE terminal_id = ?", (terminal_id,)
+        return await c.fetchval(
+            "SELECT COUNT(*)::int FROM media WHERE terminal_id = $1", terminal_id
         )
-        (cnt,) = await cur.fetchone()
-        return cnt
 
 
 async def get_media(terminal_id: int) -> list[dict]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        cur = await db.execute(
+    async with _pool.acquire() as c:
+        rows = await c.fetch(
             "SELECT file_type, file_id, file_name FROM media "
-            "WHERE terminal_id = ? ORDER BY id",
-            (terminal_id,),
+            "WHERE terminal_id = $1 ORDER BY id",
+            terminal_id,
         )
-        return [dict(r) for r in await cur.fetchall()]
+        return [dict(r) for r in rows]
