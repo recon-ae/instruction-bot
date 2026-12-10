@@ -1,6 +1,7 @@
+import os
 import aiosqlite
 
-DB_PATH = "pos_bot.db"
+DB_PATH = os.getenv("DB_PATH", "pos_bot.db")
 
 
 class LockedError(Exception):
