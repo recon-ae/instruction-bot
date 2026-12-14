@@ -23,7 +23,7 @@ INDEX = STATIC_DIR / "index.html"
 VIDEO_DIR = Path(tempfile.gettempdir()) / "pos_videos"
 COOLDOWN = 20          # soniya: bir odam fayllarni qayta-qayta so'ramasligi uchun
 MAX_AUTH_AGE = 86400   # initData eskirishi (24 soat)
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 _last_send: dict[int, float] = {}
 _dl_lock = asyncio.Lock()
 
