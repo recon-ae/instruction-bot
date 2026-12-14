@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+import json
 import logging
 import os
 import tempfile
@@ -8,7 +9,6 @@ import time
 from pathlib import Path
 from urllib import error as urllib_error
 from urllib import request as urllib_request
-import json
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
@@ -176,23 +176,49 @@ def _call_gemini_sync(api_key: str, prompt_text: str, image_b64: str | None, mim
         "contents": [{"role": "user", "parts": parts}],
     }
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
-    req = urllib_request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib_request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib_error.HTTPError as e:
-        err_body = e.read().decode("utf-8", errors="ignore")
-        logging.error("Gemini HTTP xatosi (%s): %s", e.code, err_body)
+    base_url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    body_bytes = json.dumps(payload).encode("utf-8")
+
+    # 1-urinish: AQ. auth kalit uchun header orqali, 2-urinish: ?key= orqali
+    attempts = [
+        (
+            base_url,
+            {
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+                "Authorization": f"Bearer {api_key}",
+            },
+        ),
+        (
+            f"{base_url}?key={api_key}",
+            {
+                "Content-Type": "application/json",
+            },
+        ),
+    ]
+
+    data = None
+    last_err_code = None
+    for url, headers in attempts:
+        req = urllib_request.Request(url, data=body_bytes, headers=headers, method="POST")
+        try:
+            with urllib_request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                break
+        except urllib_error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="ignore")
+            last_err_code = e.code
+            logging.error("Gemini HTTP xatosi (%s): %s", e.code, err_body)
+            if e.code not in (400, 401, 403):
+                return "AI xizmatida vaqtinchalik xatolik yuz berdi. Keyinroq urinib ko'ring."
+        except Exception:
+            logging.exception("Gemini so'rovida xatolik")
+            return "AI bilan bog'lanishda xatolik yuz berdi."
+
+    if data is None:
+        if last_err_code in (401, 403):
+            return "API kalit (AQ...) ruxsati yoki loyiha sozlamasi rad etildi. Render loglarini tekshiring."
         return "AI xizmatida vaqtinchalik xatolik yuz berdi. Keyinroq urinib ko'ring."
-    except Exception:
-        logging.exception("Gemini so'rovida xatolik")
-        return "AI bilan bog'lanishda xatolik yuz berdi."
 
     candidates = data.get("candidates") or []
     if not candidates:
