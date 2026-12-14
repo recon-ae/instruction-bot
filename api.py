@@ -1,9 +1,14 @@
 import asyncio
+import base64
 import hashlib
 import logging
+import os
 import tempfile
 import time
 from pathlib import Path
+from urllib import error as urllib_error
+from urllib import request as urllib_request
+import json
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
@@ -13,10 +18,12 @@ from aiohttp import web
 import database as db
 from guides import get_steps
 
-INDEX = Path(__file__).parent / "static" / "index.html"
+STATIC_DIR = Path(__file__).parent / "static"
+INDEX = STATIC_DIR / "index.html"
 VIDEO_DIR = Path(tempfile.gettempdir()) / "pos_videos"
 COOLDOWN = 20          # soniya: bir odam fayllarni qayta-qayta so'ramasligi uchun
 MAX_AUTH_AGE = 86400   # initData eskirishi (24 soat)
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 _last_send: dict[int, float] = {}
 _dl_lock = asyncio.Lock()
 
@@ -142,6 +149,109 @@ async def send(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "count": len(items)})
 
 
+def _call_gemini_sync(api_key: str, prompt_text: str, image_b64: str | None, mime_type: str | None) -> str:
+    parts: list[dict] = [{"text": prompt_text}]
+    if image_b64:
+        # Xavfsizlik uchun base64 ni tekshirib olamiz
+        raw = base64.b64decode(image_b64, validate=True)
+        b64_clean = base64.b64encode(raw).decode("ascii")
+        parts.append({
+            "inline_data": {
+                "mime_type": mime_type or "image/jpeg",
+                "data": b64_clean,
+            }
+        })
+
+    payload = {
+        "systemInstruction": {
+            "parts": [{
+                "text": (
+                    "Siz POS terminallar (Uzcard, Humo, Lane 3000) va drayver/sozlash bo'yicha "
+                    "amaliy texnik yordamchisiz. Javoblarni o'zbek tilida, aniq, qisqa va "
+                    "bosqichma-bosqich bering. Agar rasm yoki joriy qo'llanma/video konteksti "
+                    "berilgan bo'lsa, shunga tayangan holda tushuntiring."
+                )
+            }]
+        },
+        "contents": [{"role": "user", "parts": parts}],
+    }
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={api_key}"
+    req = urllib_request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib_request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib_error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="ignore")
+        logging.error("Gemini HTTP xatosi (%s): %s", e.code, err_body)
+        return "AI xizmatida vaqtinchalik xatolik yuz berdi. Keyinroq urinib ko'ring."
+    except Exception:
+        logging.exception("Gemini so'rovida xatolik")
+        return "AI bilan bog'lanishda xatolik yuz berdi."
+
+    candidates = data.get("candidates") or []
+    if not candidates:
+        return "AI javob qaytara olmadi."
+    resp_parts = ((candidates[0].get("content") or {}).get("parts")) or []
+    text_out = "\n".join(p.get("text", "") for p in resp_parts if p.get("text")).strip()
+    return text_out or "Javob matni bo'sh qaytdi."
+
+
+async def ai_assistant(request: web.Request) -> web.Response:
+    _user_id(request)
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return web.json_response(
+            {"reply": "Serverda GEMINI_API_KEY sozlanmagan. Render Environment bo'limiga GEMINI_API_KEY qo'shing."},
+            status=200,
+        )
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest()
+
+    message = str(body.get("message") or "").strip()
+    image_b64 = body.get("image_base64")
+    image_mime = body.get("image_mime_type")
+    ctx = body.get("context") or {}
+
+    if not message and not image_b64:
+        raise web.HTTPBadRequest()
+
+    context_lines = [
+        f"Sahifa (view): {ctx.get('view')}",
+        f"Terminal: {ctx.get('terminal_name') or 'Tanlanmagan'}",
+        f"Bosqich: {(ctx.get('step_index') or 0) + 1}",
+        f"Joriy bosqich matni: {ctx.get('current_step_html') or 'Yoq'}",
+    ]
+    videos = ctx.get("videos") or []
+    if videos:
+        v_names = ", ".join(v.get("name") or f"video_{v.get('id')}" for v in videos)
+        context_lines.append(f"Ushbu terminal videolari: {v_names}")
+
+    full_prompt = (
+        "Joriy kontekst:\n"
+        + "\n".join(context_lines)
+        + "\n\nFoydalanuvchi savoli:\n"
+        + (message or "Rasm va kontekst bo'yicha yordam bering.")
+    )
+
+    reply_text = await asyncio.to_thread(
+        _call_gemini_sync,
+        api_key,
+        full_prompt,
+        image_b64 if isinstance(image_b64, str) and image_b64 else None,
+        image_mime if isinstance(image_mime, str) else None,
+    )
+    return web.json_response({"reply": reply_text})
+
+
 def create_app(bot: Bot, token: str) -> web.Application:
     app = web.Application()
     app["bot"] = bot
@@ -150,7 +260,9 @@ def create_app(bot: Bot, token: str) -> web.Application:
     app.router.add_get("/", health)
     app.router.add_get("/health", health)
     app.router.add_get("/app", index)
+    app.router.add_static("/static", STATIC_DIR, show_index=False)
     app.router.add_get("/api/terminals", terminals)
     app.router.add_get("/api/video/{media_id}", video)
     app.router.add_post("/api/send", send)
+    app.router.add_post("/api/ai", ai_assistant)
     return app
